@@ -11,6 +11,7 @@ import { TOOL_CATEGORIES } from './tool-categories.js';
 import { getRequestTokens } from './request-context.js';
 import { parseTeamsUrl } from './lib/teams-url-parser.js';
 import { buildBM25Index, scoreQuery, tokenize, type BM25Index } from './lib/bm25.js';
+import { customerMailTool } from './customer-mail/tool.js';
 export interface DiscoverySearchIndex {
   bm25: BM25Index;
   nameTokens: Map<string, Set<string>>;
@@ -117,14 +118,14 @@ interface CallToolResult {
   [key: string]: unknown;
 }
 
-interface UtilityToolContext {
+export interface UtilityToolContext {
   graphClient: GraphClient;
   authManager?: AuthManager;
   multiAccount: boolean;
   accountNames: string[];
 }
 
-interface UtilityTool {
+export interface UtilityTool {
   name: string;
   // Synthetic for display in search-tools / get-tool-schema. The `tool:` prefix
   // marks these as non-Graph so an LLM doesn't try to construct a Graph URL from them.
@@ -135,6 +136,8 @@ interface UtilityTool {
   execute: (params: Record<string, unknown>, ctx: UtilityToolContext) => Promise<CallToolResult>;
   readOnlyHint?: boolean;
   openWorldHint?: boolean;
+  /** Refuse unknown parameters instead of silently dropping them. */
+  strictInput?: boolean;
 }
 
 export const UTILITY_TOOLS: readonly UtilityTool[] = [
@@ -242,6 +245,7 @@ export const UTILITY_TOOLS: readonly UtilityTool[] = [
       }
     },
   },
+  customerMailTool,
 ];
 
 function registerUtilityToolWithMcp(
@@ -249,15 +253,28 @@ function registerUtilityToolWithMcp(
   utility: UtilityTool,
   ctx: UtilityToolContext
 ): void {
+  const annotations = {
+    title: utility.name,
+    readOnlyHint: utility.readOnlyHint ?? true,
+    openWorldHint: utility.openWorldHint ?? true,
+  };
+  if (utility.strictInput) {
+    server.registerTool(
+      utility.name,
+      {
+        description: utility.description,
+        inputSchema: z.object(utility.buildSchema(ctx)).strict(),
+        annotations,
+      },
+      async (params: Record<string, unknown>) => utility.execute(params, ctx)
+    );
+    return;
+  }
   server.tool(
     utility.name,
     utility.description,
     utility.buildSchema(ctx),
-    {
-      title: utility.name,
-      readOnlyHint: utility.readOnlyHint ?? true,
-      openWorldHint: utility.openWorldHint ?? true,
-    },
+    annotations,
     async (params) => utility.execute(params, ctx)
   );
 }
