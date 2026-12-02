@@ -49,6 +49,8 @@ interface GraphRequestOptions {
   includeHeaders?: boolean;
   excludeResponse?: boolean;
   accessToken?: string;
+  /** Keep the request URL out of the log. */
+  quiet?: boolean;
 
   [key: string]: unknown;
 }
@@ -173,7 +175,7 @@ class GraphClient {
     const cloudEndpoints = getCloudEndpoints(this.secrets.cloudType);
     const url = `${cloudEndpoints.graphApi}/v1.0${endpoint}`;
 
-    logger.info(`[GRAPH CLIENT] Final URL being sent to Microsoft: ${url}`);
+    if (!options.quiet) logger.info(`[GRAPH CLIENT] Final URL being sent to Microsoft: ${url}`);
 
     const headers: Record<string, string> = {
       Authorization: `Bearer ${accessToken}`,

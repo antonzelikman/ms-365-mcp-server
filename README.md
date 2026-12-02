@@ -153,6 +153,96 @@ organization.
 
 Example: `list-shared-mailbox-messages` with `user-id` set to `shared-mailbox@company.com`
 
+## Customer Mail from a Shared Mailbox (`send-customer-mail`)
+
+A named tool for customer mail from a shared mailbox. The caller gives structured plain-text parts; the tool composes
+the mail, appends your signature with its images attached inline (`cid:`), checks the rules, and on a real send reads
+the sent item back. It needs `--org-mode` (`Mail.Read.Shared`, `Mail.ReadWrite.Shared`, `Mail.Send.Shared`) and
+Exchange access to the mailbox, and it is not registered on a `--read-only` server. The generic mail tools are
+unchanged.
+
+### Company data
+
+Set `MS365_MCP_CUSTOMER_MAIL_DIR` to a private directory with your mailbox signature, do-not-disclose list and
+templates. **Without it, or with anything in it missing or invalid, the tool refuses and sends nothing.** The format is
+described in [`src/customer-mail/DESIGN.md`](src/customer-mail/DESIGN.md).
+
+### Call
+
+```json
+{
+  "thread": "<message id in the shared mailbox to reply to; leave out for a new mail>",
+  "to": ["customer@example.com"],
+  "cc": [],
+  "subject": "required for a new mail; a reply keeps the thread's subject",
+  "language": "sv",
+  "kind": "answer",
+  "parts": {
+    "greeting": "optional",
+    "answer": "The answer comes first.",
+    "facts": ["short facts, shown as a list"],
+    "next_step": "optional",
+    "closing": "optional sign-off line only"
+  },
+  "recipient_name": "optional, for the template greeting",
+  "new_fact": true,
+  "new_fact_note": "one line saying what is new",
+  "promise": { "what": "Tracking number", "due_date": "2026-12-03", "owner": "Anna" },
+  "order": "optional order number, used in the alert",
+  "dryrun": true
+}
+```
+
+`language` is `sv`, `no`, `fi`, `da` or `en`; `kind` is `order-confirmation`, `status`, `answer` or `reminder`.
+`dryrun` defaults to `true`: only the boolean `false` sends. Unknown fields are refused. For a new mail, "the thread"
+is mail of the last 14 days on the same subject to the same recipients.
+
+### Verdicts
+
+| Verdict           | Sent                                                                                                                                   | What the caller does                                                       |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `DRYRUN_OK`       | no                                                                                                                                     | Call again with `dryrun: false`.                                           |
+| `SENT`            | yes                                                                                                                                    | Sent and read back whole. Register the echoed `promise`, if any.           |
+| `REWRITE`         | no                                                                                                                                     | Fix the findings. If that is not possible, forward `alert.message`.        |
+| `ESCALATE`        | no                                                                                                                                     | A person must decide. Forward `alert.message`. No filler mail by any tool. |
+| `ALREADY_SENT`    | The same lines are already in our mail to the customer (a `reminder` may repeat after 24 h). Takes precedence: nothing more is needed. | nothing                                                                    |
+| `WRONG_THREAD`    | A reply whose recipients outside your company neither sent nor received the mail being replied to: the quote would leak it.            | rewrite                                                                    |
+| `UNSENT_COPY`     | An unsent draft with the same text is in the mailbox, for example after an unknown outcome.                                            | a person                                                                   |
+| `FAILED`          | no                                                                                                                                     | Tool error. Nothing was sent.                                              |
+| `SENT_BROKEN`     | yes                                                                                                                                    | Tool error: signature or image missing in Sent Items. Do not resend.       |
+| `SEND_UNVERIFIED` | unknown                                                                                                                                | Tool error: no copy found. Do not resend; look in Sent Items.              |
+
+`alert` holds the order, thread, customer, the customer's last question, what is missing, who should decide and a
+ready-to-forward sentence from your templates.
+
+### Rules and finding codes
+
+Every `ERROR` finding stops the send.
+
+| Code                       | Stops when                                                                                                                                                                                                                          | Needs              |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| `CLOCK_PROMISE`            | A time of day (always), or a coming day we name ("by tomorrow", "senest i morgen", "huomenna mennessä", "on Friday") without a valid `promise`. Sentences about the past, requests to the customer and payment or claim terms pass. | rewrite            |
+| `PROMISE_INVALID`          | `promise.due_date` is not a date today or later, or lies after the day the text names; `owner` is not a named person; or `what` is empty.                                                                                           | rewrite            |
+| `INTERNAL_DISCLOSURE`      | Our warehouse, logistics partner, terminal or system trouble is named to the customer.                                                                                                                                              | rewrite            |
+| `REPEATED_APOLOGY`         | This mail apologises and the thread would then hold more than one apology of ours.                                                                                                                                                  | rewrite            |
+| `NO_NEWS_REPEAT`           | A `status` or `reminder` within 24 h of our previous mail to the customer in the thread, with nothing new.                                                                                                                          | a person           |
+| `NEW_FACT_UNSTATED`        | `new_fact` is true without `new_fact_note`.                                                                                                                                                                                         | rewrite            |
+| `NO_ANSWER_FIRST`          | `kind: answer` with an empty answer (a person), or one that opens with an apology (rewrite). The customer's question is quoted.                                                                                                     | a person / rewrite |
+| `EMPTY_MAIL`               | No answer, facts or next step.                                                                                                                                                                                                      | a person           |
+| `LANGUAGE_MISMATCH`        | The customer, or our own text, is clearly in another of the five languages than `language`.                                                                                                                                         | rewrite            |
+| `HTML_IN_PARTS`            | A part holds HTML.                                                                                                                                                                                                                  | rewrite            |
+| `PLACEHOLDER_TEXT`         | A placeholder such as `{{x}}` or `SIGNATURE_PLACEHOLDER` is left in.                                                                                                                                                                | rewrite            |
+| `SIGNATURE_IN_PARTS`       | A part types a sign-off the signature already carries.                                                                                                                                                                              | rewrite            |
+| `ALREADY_SENT`             | The same lines are already in our mail to the customer (a `reminder` may repeat after 24 h). Takes precedence: nothing more is needed.                                                                                              | nothing            |
+| `WRONG_THREAD`             | A reply whose recipients outside your company neither sent nor received the mail being replied to: the quote would leak it.                                                                                                         | rewrite            |
+| `UNSENT_COPY`              | An unsent draft with the same text is in the mailbox, for example after an unknown outcome.                                                                                                                                         | a person           |
+| `MISSING_COMPANY_DATA`     | The private directory is not named, or a file in it is missing or invalid. Nothing is read or sent.                                                                                                                                 | a person           |
+| `MISSING_SIGNATURE_ASSETS` | The signature or an image is missing in the data files, on the draft (nothing is sent) or on the sent copy (`SENT_BROKEN`).                                                                                                         | a person           |
+
+Warnings (they do not stop): `SUBJECT_IGNORED_ON_REPLY`, `CUSTOMER_MESSAGE_NOT_FOUND`.
+
+The lint matches listed words and patterns: it does not understand the text, so a rephrased breach can pass it.
+
 ## Quick Start Example
 
 Test login in Claude Desktop:
