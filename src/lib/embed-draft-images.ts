@@ -1,4 +1,4 @@
-import { createHash } from 'crypto';
+import { randomUUID } from 'crypto';
 
 /**
  * Turns web images in an unsent draft into inline (cid) attachments, so that mail clients which
@@ -38,7 +38,8 @@ export interface EmbedInput {
 
 export interface EmbedResult {
   status: 'EMBEDDED' | 'NOTHING_TO_EMBED';
-  images: Array<{ contentId: string; name: string; bytes: number; reused: boolean }>;
+  images: Array<{ contentId: string; name: string; bytes: number }>;
+  note?: string;
 }
 
 interface Message {
@@ -69,12 +70,20 @@ export async function fetchPublicImage(
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  if (Number(response.headers.get('content-length')) > MAX_IMAGE_BYTES) {
-    throw new Error('larger than 1 MB');
+  if (!response.body) throw new Error('empty answer');
+  // Counted as it arrives: the length header can be missing or describe the compressed size.
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (let part = await reader.read(); !part.done; part = await reader.read()) {
+    size += part.value.length;
+    if (size > MAX_IMAGE_BYTES) {
+      await reader.cancel();
+      throw new Error('larger than 1 MB');
+    }
+    chunks.push(part.value);
   }
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length > MAX_IMAGE_BYTES) throw new Error('larger than 1 MB');
-  return bytes;
+  return Buffer.concat(chunks);
 }
 
 export async function embedDraftImages(input: EmbedInput, deps: EmbedDeps): Promise<EmbedResult> {
@@ -85,7 +94,13 @@ export async function embedDraftImages(input: EmbedInput, deps: EmbedDeps): Prom
   const readDraft = () => readHtmlDraft(messagePath, deps);
 
   const urls = remoteImages(await readDraft(), urlPrefix);
-  if (urls.length === 0) return { status: 'NOTHING_TO_EMBED', images: [] };
+  if (urls.length === 0) {
+    return {
+      status: 'NOTHING_TO_EMBED',
+      images: [],
+      note: 'No img under urlPrefix: either an earlier call embedded them or urlPrefix does not match. Check the draft before sending it.',
+    };
+  }
   if (urls.length > MAX_IMAGES) {
     throw new EmbedError(
       `The draft has ${urls.length} images under urlPrefix; the limit is ${MAX_IMAGES}. Nothing was changed.`
@@ -93,24 +108,16 @@ export async function embedDraftImages(input: EmbedInput, deps: EmbedDeps): Prom
   }
   const pictures = await Promise.all(urls.map((url) => load(url, urlPrefix, deps)));
 
-  const present = new Set(
-    (await listAttachments(messagePath, deps)).filter((a) => a.isInline).map((a) => a.contentId)
-  );
   const added: string[] = [];
-  const images: EmbedResult['images'] = [];
   try {
     // One at a time: Exchange refuses parallel changes to the same message.
-    for (const picture of pictures) {
-      const reused = present.has(picture.contentId);
-      if (!reused) {
-        added.push(await attach(messagePath, picture, deps));
-        present.add(picture.contentId);
-      }
-      const { contentId, name, bytes } = picture;
-      images.push({ contentId, name, bytes: bytes.length, reused });
-    }
+    for (const picture of pictures) added.push(await attach(messagePath, picture, deps));
     // Read again, so that an edit made during the uploads is not overwritten.
-    const content = pointAt(await readDraft(), urlPrefix, pictures);
+    const html = await readDraft();
+    if (remoteImages(html, urlPrefix).length === 0) {
+      throw new Error('The draft changed while its images were being added');
+    }
+    const content = pointAt(html, urlPrefix, pictures);
     await deps.request(messagePath, {
       method: 'PATCH',
       body: JSON.stringify({ body: { contentType: 'html', content } }),
@@ -134,7 +141,14 @@ export async function embedDraftImages(input: EmbedInput, deps: EmbedDeps): Prom
   }
 
   await verify(messagePath, urlPrefix, pictures, deps);
-  return { status: 'EMBEDDED', images };
+  return {
+    status: 'EMBEDDED',
+    images: pictures.map(({ contentId, name, bytes }) => ({
+      contentId,
+      name,
+      bytes: bytes.length,
+    })),
+  };
 }
 
 async function verify(
@@ -225,10 +239,9 @@ async function load(url: string, urlPrefix: string, deps: EmbedDeps): Promise<Pi
     throw new EmbedError(`${url} is not a PNG, JPEG or GIF. Nothing was changed.`);
   }
   const name = rest.split('/').pop()!;
-  // Named after the content: the same image gets the same id in every draft, also in a reply that
-  // already carries it from the quoted mail.
-  const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 12);
-  const contentId = `${name.replace(/\.\w+$/, '').replace(/[^\w-]/g, '-')}-${hash}`;
+  // Never an id that is already known: a reply carries the thread's own inline images, and someone
+  // who has seen an earlier id could have sent another picture under it.
+  const contentId = `${name.replace(/\.\w+$/, '').replace(/[^\w-]/g, '-')}-${randomUUID()}`;
   return { url, name, contentId, contentType, bytes };
 }
 

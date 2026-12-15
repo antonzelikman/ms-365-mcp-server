@@ -248,7 +248,7 @@ export const UTILITY_TOOLS: readonly UtilityTool[] = [
     method: 'POST',
     path: 'tool:embed-draft-images',
     description:
-      'Embed the web images of an unsent HTML mail draft as inline (cid) attachments, so recipients whose mail client blocks remote content still see them. Takes a draft made with create-draft-email, createReply or a shared-mailbox draft, and changes only img tags whose src starts with urlPrefix. Never sends anything. Safe to repeat. Returns { status: "EMBEDDED" | "NOTHING_TO_EMBED", images } after reading the draft back; on an error, follow what the message says about sending.',
+      'Embed the web images of an unsent HTML mail draft as inline (cid) attachments, so recipients whose mail client blocks remote content still see them. Takes a draft made with create-draft-email, createReply or a shared-mailbox draft, and changes only img tags whose src starts with urlPrefix. Never sends anything. Safe to repeat. Returns { status, images } after reading the draft back: "EMBEDDED" means every image is attached and shown from the mail itself; "NOTHING_TO_EMBED" means no img matched urlPrefix, so check the draft before sending. On an error, follow what the message says about sending.',
     readOnlyHint: false,
     openWorldHint: true,
     buildSchema: (ctx) => {

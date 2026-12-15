@@ -764,7 +764,7 @@ describe('graph-tools', () => {
       });
 
       expect(result.isError).toBeUndefined();
-      expect(JSON.parse(result.content[0].text)).toEqual({
+      expect(JSON.parse(result.content[0].text)).toMatchObject({
         status: 'NOTHING_TO_EMBED',
         images: [],
       });

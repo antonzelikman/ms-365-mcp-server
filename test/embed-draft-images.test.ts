@@ -97,9 +97,9 @@ describe('embed-draft-images', () => {
     const result = await run(box);
 
     expect(result.status).toBe('EMBEDDED');
-    expect(result.images.map((i) => [i.name, i.bytes, i.reused])).toEqual([
-      ['logo.png', PNG.length, false],
-      ['badge.gif', GIF.length, false],
+    expect(result.images.map((i) => [i.name, i.bytes])).toEqual([
+      ['logo.png', PNG.length],
+      ['badge.gif', GIF.length],
     ]);
     const html = box.message.body.content;
     expect(html).not.toContain(PREFIX);
@@ -138,19 +138,36 @@ describe('embed-draft-images', () => {
     const writes = box.writes().length;
     const again = await run(box);
     expect(again.status).toBe('NOTHING_TO_EMBED');
+    expect(again.note).toMatch(/check the draft before sending/i);
     expect(box.writes()).toHaveLength(writes);
   });
 
-  it('reuses an identical inline image that a reply draft already carries', async () => {
+  it('never trusts an image that the thread already carries, whatever its content id', async () => {
     const first = fakeMailbox(`<img src="${PREFIX}logo.png">`);
     await run(first);
-    const contentId = first.attachments[0].contentId;
+    const contentId = first.attachments[0].contentId!;
+    // The recipient has seen that id and answers with a picture of their own under it.
     const reply = fakeMailbox(`<img src="${PREFIX}logo.png"><hr><img src="cid:${contentId}">`);
-    reply.attachments.push({ id: 'old', name: 'logo.png', isInline: true, contentId });
-    const result = await run(reply);
-    expect(result.images[0].reused).toBe(true);
-    expect(reply.attachments).toHaveLength(1);
-    expect(reply.message.body.content).not.toContain(PREFIX);
+    reply.attachments.push({ id: 'theirs', name: 'logo.png', isInline: true, contentId });
+    await run(reply);
+    const [theirs, ours] = reply.attachments;
+    expect(theirs.id).toBe('theirs');
+    expect(ours.contentId).not.toBe(contentId);
+    expect(reply.message.body.content).toMatch(new RegExp(`^<img src="cid:${ours.contentId}">`));
+  });
+
+  it('never writes a body when the second read comes back empty', async () => {
+    const before = `<p>Hello</p><img src="${PREFIX}logo.png">`;
+    const box = fakeMailbox(before);
+    let reads = 0;
+    const request: EmbedDeps['request'] = async (path, options) => {
+      const res = await box.request(path, options);
+      const isRead = !options?.method && !path.includes('/attachments');
+      return isRead && ++reads === 2 ? { isDraft: true, body: { contentType: 'html' } } : res;
+    };
+    await expect(run(box, { request })).rejects.toThrow(/changed/);
+    expect(box.message.body.content).toBe(before);
+    expect(box.attachments).toHaveLength(0);
   });
 
   it('refuses a message that is already sent, and a plain-text body', async () => {
@@ -265,9 +282,10 @@ describe('embed-draft-images', () => {
 });
 
 describe('fetchPublicImage', () => {
-  const seen: RequestInit[] = [];
+  type Options = NonNullable<Parameters<typeof fetch>[1]>;
+  const seen: Options[] = [];
   const respond = (body: Buffer | string, status = 200) =>
-    (async (_url: string, options: RequestInit) => {
+    (async (_url: string, options: Options) => {
       seen.push(options);
       return new Response(new Uint8Array(Buffer.from(body)), { status });
     }) as unknown as typeof fetch;
@@ -283,5 +301,19 @@ describe('fetchPublicImage', () => {
   it('refuses an error page and an image over 1 MB', async () => {
     await expect(fetchPublicImage('x', respond('no', 429))).rejects.toThrow(/HTTP 429/);
     await expect(fetchPublicImage('x', respond(Buffer.alloc(1_000_001)))).rejects.toThrow(/1 MB/);
+  });
+
+  it('stops reading an endless answer at the limit', async () => {
+    let sent = 0;
+    const endless = new ReadableStream({
+      pull(controller) {
+        sent += 100_000;
+        if (sent > 5_000_000) controller.close();
+        else controller.enqueue(new Uint8Array(100_000));
+      },
+    });
+    const answer = (async () => new Response(endless)) as unknown as typeof fetch;
+    await expect(fetchPublicImage('x', answer)).rejects.toThrow(/1 MB/);
+    expect(sent).toBeLessThan(1_500_000);
   });
 });
