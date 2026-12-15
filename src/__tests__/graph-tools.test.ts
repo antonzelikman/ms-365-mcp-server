@@ -742,6 +742,56 @@ describe('graph-tools', () => {
     });
   });
 
+  describe('embed-draft-images', () => {
+    it('reads the draft through the Graph client and reports the result as JSON', async () => {
+      mockEndpoints.length = 0;
+      mockEndpointsJson = [];
+
+      const graphClient = {
+        makeRequest: vi.fn().mockResolvedValue({
+          isDraft: true,
+          body: { contentType: 'html', content: '<p>No images</p>' },
+        }),
+      };
+      const server = createMockServer();
+      const { registerGraphTools } = await loadModule();
+      registerGraphTools(server as any, graphClient as any);
+
+      const result = await server.tools.get('embed-draft-images')!.handler({
+        userId: 'shared@acme.test',
+        messageId: 'AAMk=',
+        urlPrefix: 'https://raw.githubusercontent.com/acme/mail-assets/main/img/',
+      });
+
+      expect(result.isError).toBeUndefined();
+      expect(JSON.parse(result.content[0].text)).toEqual({
+        status: 'NOTHING_TO_EMBED',
+        images: [],
+      });
+      expect(graphClient.makeRequest.mock.calls.map((call: unknown[]) => call[0])).toEqual([
+        '/users/shared%40acme.test/messages/AAMk=?$select=isDraft,body',
+      ]);
+    });
+
+    it('returns a failed read as an error that says nothing was changed', async () => {
+      mockEndpoints.length = 0;
+      mockEndpointsJson = [];
+
+      const graphClient = { makeRequest: vi.fn().mockRejectedValue(new Error('404 gone.')) };
+      const server = createMockServer();
+      const { registerGraphTools } = await loadModule();
+      registerGraphTools(server as any, graphClient as any);
+
+      const result = await server.tools.get('embed-draft-images')!.handler({
+        messageId: 'AAMk=',
+        urlPrefix: 'https://raw.githubusercontent.com/acme/mail-assets/main/img/',
+      });
+
+      expect(result.isError).toBe(true);
+      expect(JSON.parse(result.content[0].text).error).toBe('404 gone. Nothing was changed.');
+    });
+  });
+
   // ---- 10. Utility tools surface in --discovery mode ----
   describe('discovery mode: utility tools', () => {
     it('search-tools surfaces download-bytes for "download" queries', async () => {

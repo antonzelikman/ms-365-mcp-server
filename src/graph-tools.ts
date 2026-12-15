@@ -10,6 +10,7 @@ import { fileURLToPath } from 'url';
 import { TOOL_CATEGORIES } from './tool-categories.js';
 import { getRequestTokens } from './request-context.js';
 import { parseTeamsUrl } from './lib/teams-url-parser.js';
+import { EmbedError, embedDraftImages, fetchPublicImage } from './lib/embed-draft-images.js';
 import { buildBM25Index, scoreQuery, tokenize, type BM25Index } from './lib/bm25.js';
 export interface DiscoverySearchIndex {
   bm25: BM25Index;
@@ -237,6 +238,67 @@ export const UTILITY_TOOLS: readonly UtilityTool[] = [
       } catch (error) {
         return {
           content: [{ type: 'text', text: JSON.stringify({ error: (error as Error).message }) }],
+          isError: true,
+        };
+      }
+    },
+  },
+  {
+    name: 'embed-draft-images',
+    method: 'POST',
+    path: 'tool:embed-draft-images',
+    description:
+      'Embed the web images of an unsent HTML mail draft as inline (cid) attachments, so recipients whose mail client blocks remote content still see them. Takes a draft made with create-draft-email, createReply or a shared-mailbox draft, and changes only img tags whose src starts with urlPrefix. Never sends anything. Safe to repeat. Returns { status: "EMBEDDED" | "NOTHING_TO_EMBED", images } after reading the draft back; on an error, follow what the message says about sending.',
+    readOnlyHint: false,
+    openWorldHint: true,
+    buildSchema: (ctx) => {
+      const schema: Record<string, z.ZodTypeAny> = {
+        messageId: z.string().min(1).describe('Id of the draft'),
+        userId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            'Mailbox that holds the draft (address or id), e.g. a shared mailbox. Leave out for your own mailbox.'
+          ),
+        urlPrefix: z
+          .string()
+          .describe(
+            'Folder address of the images to embed, ending with "/", e.g. https://raw.githubusercontent.com/{owner}/{repo}/main/img/. Other images are left alone.'
+          ),
+      };
+      if (ctx.multiAccount) {
+        schema['account'] = z
+          .string()
+          .optional()
+          .describe('Account to use when multiple Microsoft accounts are configured.');
+      }
+      return schema;
+    },
+    execute: async (params, { graphClient, authManager }) => {
+      try {
+        let accessToken: string | undefined;
+        if (authManager && !authManager.isOAuthModeEnabled() && !getRequestTokens()) {
+          accessToken = await authManager.getTokenForAccount(params.account as string | undefined);
+        }
+        const result = await embedDraftImages(
+          {
+            userId: params.userId as string | undefined,
+            messageId: params.messageId as string,
+            urlPrefix: params.urlPrefix as string,
+          },
+          {
+            request: (path, options) => graphClient.makeRequest(path, { ...options, accessToken }),
+            fetchImage: fetchPublicImage,
+          }
+        );
+        return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+      } catch (error) {
+        const message = (error as Error).message;
+        // Anything else comes from the first read, before the draft is touched.
+        const text = error instanceof EmbedError ? message : `${message} Nothing was changed.`;
+        return {
+          content: [{ type: 'text', text: JSON.stringify({ error: text }) }],
           isError: true,
         };
       }
