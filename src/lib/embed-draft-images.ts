@@ -112,9 +112,8 @@ export async function embedDraftImages(input: EmbedInput, deps: EmbedDeps): Prom
 
   // Exchange drops inline attachments that a new body does not show. Some mail clients mark every
   // file as inline, so a forwarded document would be lost without a word.
-  const hidden = (await listAttachments(messagePath, deps)).filter(
-    (a) => a.isInline && !shows(original, a.contentId)
-  );
+  const before = await listAttachments(messagePath, deps);
+  const hidden = before.filter((a) => a.isInline && !shows(original, a.contentId));
   if (hidden.length > 0) {
     throw new EmbedError(
       `The draft has files that are marked inline but not shown in its text: ${hidden.map((a) => a.name).join(', ')}. Changing the text would remove them, so attach them as ordinary files first. Nothing was changed.`
@@ -153,7 +152,7 @@ export async function embedDraftImages(input: EmbedInput, deps: EmbedDeps): Prom
     }
   }
 
-  await verify(messagePath, urlPrefix, pictures, deps);
+  await verify(messagePath, urlPrefix, pictures, before, deps);
   return {
     status: 'EMBEDDED',
     images: pictures.map(({ contentId, name, bytes }) => ({
@@ -168,14 +167,16 @@ async function verify(
   messagePath: string,
   urlPrefix: string,
   pictures: Picture[],
+  before: Attachment[],
   deps: EmbedDeps
 ): Promise<void> {
   let missing: string[];
+  let lost: Attachment[];
   try {
     const html = await readHtmlDraft(messagePath, deps);
-    const inline = new Set(
-      (await listAttachments(messagePath, deps)).filter((a) => a.isInline).map((a) => a.contentId)
-    );
+    const now = await listAttachments(messagePath, deps);
+    const inline = new Set(now.filter((a) => a.isInline).map((a) => a.contentId));
+    lost = before.filter((old) => !now.some((a) => a.id === old.id));
     missing = [
       ...remoteImages(html, urlPrefix),
       ...pictures
@@ -185,6 +186,11 @@ async function verify(
   } catch (error) {
     throw new EmbedError(
       `The images were added but could not be read back (${reason(error)}). Do not send the draft before its images are checked.`
+    );
+  }
+  if (lost.length > 0) {
+    throw new EmbedError(
+      `The draft no longer has ${lost.map((a) => a.name).join(', ')}, which it had before. Do not send it without that file.`
     );
   }
   if (missing.length > 0) {
@@ -278,10 +284,8 @@ function mapImages(html: string, urlPrefix: string, change: (url: string) => str
 
 function shows(html: string, contentId: string | null | undefined): boolean {
   if (!contentId) return false;
-  const text = html.toLowerCase();
-  return [contentId, encodeURIComponent(contentId)].some((id) =>
-    text.includes(`cid:${id.toLowerCase()}`)
-  );
+  const shown = [...html.matchAll(/\bcid:([^"'\s<>)]+)/gi)].map((match) => match[1].toLowerCase());
+  return [contentId, encodeURIComponent(contentId)].some((id) => shown.includes(id.toLowerCase()));
 }
 
 function remoteImages(html: string, urlPrefix: string): string[] {

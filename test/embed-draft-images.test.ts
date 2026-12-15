@@ -178,6 +178,26 @@ describe('embed-draft-images', () => {
     expect(box.attachments.map((a) => a.name)).toEqual(['photo.png', 'terms.pdf', 'logo.png']);
   });
 
+  it('tells a hidden file from a shown one whose content id merely starts the same', async () => {
+    const box = fakeMailbox(`<img src="${PREFIX}logo.png"><img src="cid:photo2">`);
+    box.attachments.push(
+      { id: 'a', name: 'order.pdf', isInline: true, contentId: 'photo' },
+      { id: 'b', name: 'photo.png', isInline: true, contentId: 'PHOTO2' }
+    );
+    await expect(run(box)).rejects.toThrow(/in its text: order\.pdf\. .*Nothing was changed/);
+    expect(box.writes()).toHaveLength(0);
+  });
+
+  it('says do not send when the update cost the draft a file it had before', async () => {
+    const box = fakeMailbox(`<img src="${PREFIX}logo.png">`);
+    box.attachments.push({ id: 'c', name: 'terms.pdf', isInline: false });
+    const request: EmbedDeps['request'] = async (path, options) => {
+      if (options?.method === 'PATCH') box.attachments.shift();
+      return box.request(path, options);
+    };
+    await expect(run(box, { request })).rejects.toThrow(/terms\.pdf.*Do not send/);
+  });
+
   it('never writes a body when the second read comes back empty', async () => {
     const before = `<p>Hello</p><img src="${PREFIX}logo.png">`;
     const box = fakeMailbox(before);
