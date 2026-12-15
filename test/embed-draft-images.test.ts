@@ -61,6 +61,12 @@ function fakeMailbox(content: string, over: Record<string, unknown> = {}) {
     if (method === 'PATCH') {
       if (fail.patch) throw new Error('412 change key');
       Object.assign(message, JSON.parse(options.body!));
+      // As Exchange does (seen live): a new body drops the inline attachments it does not show.
+      for (let i = attachments.length - 1; i >= 0; i--) {
+        const { isInline, contentId } = attachments[i];
+        if (isInline && !message.body.content.includes(`cid:${contentId}`))
+          attachments.splice(i, 1);
+      }
       return JSON.parse(JSON.stringify(message));
     }
     throw new Error(`unexpected ${method} ${path}`);
@@ -154,6 +160,42 @@ describe('embed-draft-images', () => {
     expect(theirs.id).toBe('theirs');
     expect(ours.contentId).not.toBe(contentId);
     expect(reply.message.body.content).toMatch(new RegExp(`^<img src="cid:${ours.contentId}">`));
+  });
+
+  it('refuses a draft whose file is marked inline but not shown, as the update would drop it', async () => {
+    const before = `<img src="${PREFIX}logo.png"><img src="cid:shown-1">`;
+    const box = fakeMailbox(before);
+    box.attachments.push(
+      { id: 'a', name: 'order.pdf', isInline: true, contentId: 'apple-1' },
+      { id: 'b', name: 'photo.png', isInline: true, contentId: 'shown-1' },
+      { id: 'c', name: 'terms.pdf', isInline: false }
+    );
+    await expect(run(box)).rejects.toThrow(/order\.pdf.*Nothing was changed/);
+    expect(box.writes()).toHaveLength(0);
+
+    box.attachments.shift();
+    await run(box);
+    expect(box.attachments.map((a) => a.name)).toEqual(['photo.png', 'terms.pdf', 'logo.png']);
+  });
+
+  it('tells a hidden file from a shown one whose content id merely starts the same', async () => {
+    const box = fakeMailbox(`<img src="${PREFIX}logo.png"><img src="cid:photo2">`);
+    box.attachments.push(
+      { id: 'a', name: 'order.pdf', isInline: true, contentId: 'photo' },
+      { id: 'b', name: 'photo.png', isInline: true, contentId: 'PHOTO2' }
+    );
+    await expect(run(box)).rejects.toThrow(/in its text: order\.pdf\. .*Nothing was changed/);
+    expect(box.writes()).toHaveLength(0);
+  });
+
+  it('says do not send when the update cost the draft a file it had before', async () => {
+    const box = fakeMailbox(`<img src="${PREFIX}logo.png">`);
+    box.attachments.push({ id: 'c', name: 'terms.pdf', isInline: false });
+    const request: EmbedDeps['request'] = async (path, options) => {
+      if (options?.method === 'PATCH') box.attachments.shift();
+      return box.request(path, options);
+    };
+    await expect(run(box, { request })).rejects.toThrow(/terms\.pdf.*Do not send/);
   });
 
   it('never writes a body when the second read comes back empty', async () => {
