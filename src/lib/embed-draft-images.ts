@@ -49,6 +49,7 @@ interface Message {
 
 interface Attachment {
   id: string;
+  name?: string;
   isInline?: boolean;
   contentId?: string | null;
 }
@@ -93,7 +94,8 @@ export async function embedDraftImages(input: EmbedInput, deps: EmbedDeps): Prom
   const messagePath = `${owner}/messages/${segment(input.messageId)}`;
   const readDraft = () => readHtmlDraft(messagePath, deps);
 
-  const urls = remoteImages(await readDraft(), urlPrefix);
+  const original = await readDraft();
+  const urls = remoteImages(original, urlPrefix);
   if (urls.length === 0) {
     return {
       status: 'NOTHING_TO_EMBED',
@@ -107,6 +109,17 @@ export async function embedDraftImages(input: EmbedInput, deps: EmbedDeps): Prom
     );
   }
   const pictures = await Promise.all(urls.map((url) => load(url, urlPrefix, deps)));
+
+  // Exchange drops inline attachments that a new body does not show. Some mail clients mark every
+  // file as inline, so a forwarded document would be lost without a word.
+  const hidden = (await listAttachments(messagePath, deps)).filter(
+    (a) => a.isInline && !shows(original, a.contentId)
+  );
+  if (hidden.length > 0) {
+    throw new EmbedError(
+      `The draft has files that are marked inline but not shown in its text: ${hidden.map((a) => a.name).join(', ')}. Changing the text would remove them, so attach them as ordinary files first. Nothing was changed.`
+    );
+  }
 
   const added: string[] = [];
   try {
@@ -166,7 +179,7 @@ async function verify(
     missing = [
       ...remoteImages(html, urlPrefix),
       ...pictures
-        .filter((p) => !inline.has(p.contentId) || !html.includes(`cid:${p.contentId}`))
+        .filter((p) => !inline.has(p.contentId) || !shows(html, p.contentId))
         .map((p) => p.name),
     ];
   } catch (error) {
@@ -195,7 +208,7 @@ async function readHtmlDraft(messagePath: string, deps: EmbedDeps): Promise<stri
 async function listAttachments(messagePath: string, deps: EmbedDeps): Promise<Attachment[]> {
   const found: Attachment[] = [];
   let path: string | undefined =
-    `${messagePath}/attachments?$select=id,isInline,microsoft.graph.fileAttachment/contentId`;
+    `${messagePath}/attachments?$select=id,name,isInline,microsoft.graph.fileAttachment/contentId`;
   while (path) {
     const page = (await deps.request(path)) as {
       value?: Attachment[];
@@ -260,6 +273,14 @@ function mapImages(html: string, urlPrefix: string, change: (url: string) => str
       const url = quoted.slice(1, -1).trim();
       return url.startsWith(urlPrefix) ? `${before}"${change(url)}"` : tag;
     }
+  );
+}
+
+function shows(html: string, contentId: string | null | undefined): boolean {
+  if (!contentId) return false;
+  const text = html.toLowerCase();
+  return [contentId, encodeURIComponent(contentId)].some((id) =>
+    text.includes(`cid:${id.toLowerCase()}`)
   );
 }
 
